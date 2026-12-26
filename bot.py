@@ -5,6 +5,19 @@ import threading
 import time
 import requests
 import telebot
+from http.server import HTTPServer, BaseHTTPRequestHandler
+
+class KeepAliveHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"OK")
+
+def run_keep_alive():
+    port = int(os.environ.get("PORT", 8080))
+    HTTPServer(("0.0.0.0", port), KeepAliveHandler).serve_forever()
+
+threading.Thread(target=run_keep_alive, daemon=True).start()
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "8764207605:AAEkjgmOu2MyiFxWvMYioIm__3gLY4F-sds")
 OPENROUTER_API_KEY = os.getenv(
