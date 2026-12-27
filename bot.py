@@ -9,10 +9,10 @@ import telebot
 
 BOT_USERNAME = "@vvvvip_bot"
 
-# နမူနာ စာသားတွေ ထည့်ပေးထားတာပါ — ကိုယ့် token / key အစစ်နဲ့ ပြန်အစားထိုးပါ
+
 TELEGRAM_TOKEN = "".strip()
 OPENROUTER_API_KEY = "".strip()
-TARGET_CHAT_ID = "-1002029073669".strip()
+TARGET_CHAT_ID = "".strip()
 LIVE_2D_URL = "https://www.set.or.th/en/market/index/set/overview".strip()
 
 if not TELEGRAM_TOKEN or not OPENROUTER_API_KEY:
