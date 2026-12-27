@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 import requests
 import telebot
 
-BOT_USERNAME = "@vvvvip_bot"
+BOT_USERNAME = ""
 
 
 TELEGRAM_TOKEN = "".strip()
