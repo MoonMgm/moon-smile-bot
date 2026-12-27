@@ -252,3 +252,46 @@ if __name__ == "__main__":
         except Exception as e:
             print("POLLING CRASHED:", repr(e), flush=True)
             time.sleep(5)
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+
+def start_health_server() -> None:
+    port = int(os.getenv("PORT", "10000"))
+
+    class HealthHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(b"OK")
+
+        def log_message(self, format, *args):
+            return
+
+    server = ThreadingHTTPServer(("0.0.0.0", port), HealthHandler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    print(f"[{BOT_USERNAME}] Health server listening on port {port}", flush=True)
+
+
+def run_bot_watchdog() -> None:
+    threading.Thread(target=cleanup_loop, daemon=True).start()
+    start_health_server()
+    print(f"{BOT_USERNAME} (Moon Smile Bot) running...", flush=True)
+
+    backoff = 3
+    while True:
+        try:
+            bot.infinity_polling(
+                skip_pending=True,
+                timeout=25,
+                long_polling_timeout=20,
+            )
+            backoff = 3
+        except Exception as e:
+            print(f"[{BOT_USERNAME}] Polling crashed, restarting in {backoff}s: {e!r}", flush=True)
+            time.sleep(backoff)
+            backoff = min(backoff * 2, 60)
+
+
+if __name__ == "__main__":
+    run_bot_watchdog()
