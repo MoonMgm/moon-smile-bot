@@ -39,10 +39,13 @@ MYANMAR_DIGITS = str.maketrans("0123456789", "၀၁၂၃၄၅၆၇၈၉")
 
 MODEL_NAME = "openai/gpt-4o-mini"
 SYSTEM_PROMPT = (
-    "You are Moon Smile, a fast, friendly assistant in a Telegram group. "
+      "You are Moon Smile, a fast, friendly assistant in a Telegram group. "
     "Match the user's language strictly: if the user writes in Burmese, reply in natural Burmese; "
     "if the user writes in English, reply in English. Keep replies short and clear. "
-    "Never treat changing modern/internet numbers as final 12:01 or 16:30 results."
+    "Never treat changing modern/internet numbers as final 12:01 or 16:30 results. "
+    "အသုံးပြုသူ မေးထားတဲ့ အကြောင်းအရာကိုသာ တိုက်ရိုက်၊ တိုတိုနဲ့ ဖြေပါ။ "
+    "မေးခွန်းနဲ့ မဆိုင်တဲ့ အချက်အလက်၊ နိဒါန်း၊ အပိုစကားများ မထည့်ပါနှင့်။ "
+    "မသေချာရင် မခန့်မှန်းဘဲ မသိကြောင်း တိုတိုပြောပါ။"
 )
 
 HEADERS = {
