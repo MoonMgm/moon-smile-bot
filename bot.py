@@ -19,12 +19,12 @@ def run_keep_alive():
 
 threading.Thread(target=run_keep_alive, daemon=True).start()
 
-TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "8764207605:AAEkjgmOu2MyiFxWvMYioIm__3gLY4F-sds")
+TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "")
 OPENROUTER_API_KEY = os.getenv(
     "OPENROUTER_API_KEY",
     "",
 )
-GROUP_CHAT_ID = int(os.getenv("GROUP_CHAT_ID", "-1002029073669"))
+GROUP_CHAT_ID = int(os.getenv("GROUP_CHAT_ID", ""))
 
 MEMORY_FILE = "moon_memory.json"
 MEMORY_LOCK = threading.Lock()
