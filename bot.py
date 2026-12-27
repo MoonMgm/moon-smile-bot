@@ -3,35 +3,18 @@ import json
 import os
 import threading
 import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import requests
 import telebot
-from http.server import HTTPServer, BaseHTTPRequestHandler
 
-class KeepAliveHandler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(200)
-        self.end_headers()
-        self.wfile.write(b"OK")
+TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "").strip()
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
 
-def run_keep_alive():
-    port = int(os.environ.get("PORT", 8080))
-    HTTPServer(("0.0.0.0", port), KeepAliveHandler).serve_forever()
-
-threading.Thread(target=run_keep_alive, daemon=True).start()
-
-TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "")
-OPENROUTER_API_KEY = os.getenv(
-    "OPENROUTER_API_KEY",
-    "",
-)
-GROUP_CHAT_ID = int(os.getenv("GROUP_CHAT_ID", ""))
+_raw_group_id = os.getenv("GROUP_CHAT_ID", "").strip()
+GROUP_CHAT_ID = int(_raw_group_id) if _raw_group_id.lstrip("-").isdigit() else None
 
 MEMORY_FILE = "moon_memory.json"
 MEMORY_LOCK = threading.Lock()
-
-bot = telebot.TeleBot(TELEGRAM_TOKEN, threaded=True)
-ME = bot.get_me()
-BOT_USERNAME = f"@{(ME.username or '').lower()}"
 SESSION = requests.Session()
 
 DEFAULT_MEMORY = {
@@ -69,6 +52,31 @@ def get_memory_value(key: str) -> str:
 MEMORY = load_memory()
 COOLDOWN_UNTIL = 0.0
 
+if not TELEGRAM_TOKEN:
+    raise RuntimeError("TELEGRAM_TOKEN is missing in Environment Variables.")
+
+bot = telebot.TeleBot(TELEGRAM_TOKEN, threaded=True)
+ME = bot.get_me()
+BOT_USERNAME = f"@{(ME.username or '').lower()}"
+
+
+class KeepAliveHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain; charset=utf-8")
+        self.end_headers()
+        self.wfile.write(b"OK")
+
+    def log_message(self, format, *args):
+        return
+
+
+def run_keep_alive():
+    port = int(os.environ.get("PORT", "8080"))
+    server = HTTPServer(("0.0.0.0", port), KeepAliveHandler)
+    print(f"Keep-alive server listening on port {port}")
+    server.serve_forever()
+
 
 def get_mmt_now() -> datetime.datetime:
     now_utc = datetime.datetime.now(datetime.timezone.utc).replace(tzinfo=None)
@@ -81,6 +89,10 @@ def auto_scheduler():
 
     while True:
         try:
+            if GROUP_CHAT_ID is None:
+                time.sleep(60)
+                continue
+
             now = get_mmt_now()
             today_str = now.strftime("%Y-%m-%d")
             if today_str != last_day:
@@ -125,7 +137,7 @@ def is_2d_number_question(text: str) -> bool:
     return any(k in t for k in keywords)
 
 
-def ask_openrouter(prompt_text: str) -> str | None:
+def ask_openrouter(prompt_text: str) -> str:
     global COOLDOWN_UNTIL
 
     cleaned = prompt_text.strip()
@@ -143,9 +155,13 @@ def ask_openrouter(prompt_text: str) -> str | None:
             "မှတ်ချက်: ဂဏန်းခန့်မှန်းချက်ကို အာမမခံပါ၊ ကိုယ့်ဆုံးဖြတ်ချက်နဲ့သာ ကြည့်ပါ။"
         )
 
+    if not OPENROUTER_API_KEY:
+        return "⚠️ OPENROUTER_API_KEY မရှိသေးပါဘူး။ Render Environment Variables မှာ ထည့်ပေးပါ။"
+
     now_ts = time.time()
     if now_ts < COOLDOWN_UNTIL:
-        return "⏳ AI လိုင်းခဏပြည့်နေလို့ ခဏနားထားတယ် 😊 `/2d` သို့မဟုတ် `/teach` နဲ့ သင်ထားတာတွေကိုတော့ ဖြေပေးနိုင်ပါတယ်။"
+        rem = int(COOLDOWN_UNTIL - now_ts)
+        return f"⏳ Free AI ခဏနားထားတယ် ({rem}s)။ `/2d` သို့မဟုတ် `/teach` နဲ့ သင်ထားတာတွေကိုတော့ ဖြေပေးနိုင်ပါတယ်။"
 
     url = "https://openrouter.ai/api/v1/chat/completions"
     headers = {
@@ -154,7 +170,7 @@ def ask_openrouter(prompt_text: str) -> str | None:
     }
     payload = {
         "model": "openrouter/free",
-        "max_tokens": 140,
+        "max_tokens": 180,
         "messages": [
             {
                 "role": "system",
@@ -165,22 +181,33 @@ def ask_openrouter(prompt_text: str) -> str | None:
     }
 
     try:
-        res = SESSION.post(url, headers=headers, json=payload, timeout=20)
+        res = SESSION.post(url, headers=headers, json=payload, timeout=25)
         if res.status_code == 429:
-            COOLDOWN_UNTIL = time.time() + 60
-            return "⏳ Free AI limit ခဏပြည့်သွားလို့ ၁ မိနစ်လောက် နားလိုက်မယ်နော် 😊"
+            COOLDOWN_UNTIL = time.time() + 30
+            return "⏳ Free AI rate limit (429) ပြည့်သွားလို့ ၃၀ စက္ကန့် နားလိုက်မယ်နော် 😊"
+
+        if res.status_code in (401, 403):
+            print("OpenRouter auth error:", res.status_code, res.text[:300])
+            return "⚠️ OpenRouter API Key မမှန်ပါ (401/403)။ Key အသစ်ပြန်စစ်ပေးပါ။"
 
         res.raise_for_status()
         data = res.json()
         choices = data.get("choices") or []
         msg = (choices[0].get("message") or {}) if choices else {}
+
         content = msg.get("content")
-        if content and content.strip():
+        if isinstance(content, str) and content.strip():
             return content.strip()
-        return None
+
+        reasoning = msg.get("reasoning")
+        if isinstance(reasoning, str) and reasoning.strip():
+            return reasoning.strip()[:500]
+
+        print("OpenRouter empty response:", data)
+        return "⚠️ AI က စာသားဗလာပြန်လာလို့ ပြန်မဖြေနိုင်သေးပါဘူး။"
     except requests.RequestException as e:
         print("OpenRouter error:", e)
-        return "⚠️ AI ချိတ်ဆက်မှု ခဏပြတ်သွားပါတယ်။ ခဏနေမှ ထပ်စမ်းကြည့်ပါနော်။"
+        return "⚠️ AI ချိတ်ဆက်မှု ခဏပြတ်သွားပါတယ်။"
 
 
 @bot.message_handler(commands=["start", "2d"])
@@ -255,20 +282,19 @@ def ai_reply(message):
     try:
         bot.send_chat_action(message.chat.id, "typing")
         reply = ask_openrouter(message.text)
-        if reply:
-            bot.reply_to(message, reply[:4000])
-        else:
-            bot.reply_to(message, "ဒီစကားကို အခု မဖြေနိုင်သေးဘူး 😊")
+        bot.reply_to(message, (reply or "⚠️ အဖြေမရပါ။")[:4000])
     except Exception as e:
         print("Reply error:", e)
 
 
+threading.Thread(target=run_keep_alive, daemon=True).start()
 threading.Thread(target=auto_scheduler, daemon=True).start()
 
 while True:
     try:
         print("Moon Smile 2D Auto Bot running...")
-        bot.polling(none_stop=True, interval=1, timeout=20)
+        bot.polling(none_stop=True, interval=1, timeout=25)
     except Exception as e:
         print("Polling error, retrying:", e)
         time.sleep(5)
+
