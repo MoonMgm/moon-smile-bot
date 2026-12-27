@@ -12,7 +12,7 @@ BOT_USERNAME = "@moon_smile_bot"
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "").strip()
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
 TARGET_CHAT_ID = os.getenv("TARGET_CHAT_ID", "").strip()
-LIVE_2D_URL = "https://www.set.or.th/en/market/index/set/overview".strip()
+LIVE_2D_URL = "".strip()
 
 if not TELEGRAM_TOKEN or not OPENROUTER_API_KEY:
     raise RuntimeError(
