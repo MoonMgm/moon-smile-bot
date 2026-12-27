@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 import requests
 import telebot
 
-BOT_USERNAME = ""
+BOT_USERNAME = "@moon_smile_bot"
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "").strip()
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
@@ -252,8 +252,3 @@ if __name__ == "__main__":
         except Exception as e:
             print("POLLING CRASHED:", repr(e), flush=True)
             time.sleep(5)
-
-
-
-
-
