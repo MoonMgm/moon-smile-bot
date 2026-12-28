@@ -1,8 +1,10 @@
+import json
 import os
 import re
 import threading
 import time
 from datetime import datetime
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from zoneinfo import ZoneInfo
 import requests
 import telebot
@@ -12,7 +14,7 @@ BOT_USERNAME = "@moon_smile_334_bot"
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "").strip()
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
 TARGET_CHAT_ID = os.getenv("TARGET_CHAT_ID", "").strip()
-LIVE_2D_URL = "".strip()
+LIVE_2D_URL = os.getenv("LIVE_2D_URL", "").strip()
 
 if not TELEGRAM_TOKEN or not OPENROUTER_API_KEY:
     raise RuntimeError(
@@ -37,9 +39,19 @@ MYANMAR_MONTHS = {
 }
 MYANMAR_DIGITS = str.maketrans("0123456789", "၀၁၂၃၄၅၆၇၈၉")
 
-MODEL_NAME = "openai/gpt-4o-mini"
+MODEL_NAME = os.getenv("OPENROUTER_MODEL", "openai/gpt-4o-mini").strip()
+FALLBACK_MODELS = [
+    m.strip()
+    for m in os.getenv(
+        "OPENROUTER_FALLBACK_MODELS",
+        "openrouter/free,meta-llama/llama-3.3-70b-instruct:free",
+    ).split(",")
+    if m.strip()
+]
+MODEL_COOLDOWNS: dict[str, float] = {}
+
 SYSTEM_PROMPT = (
-      "You are Moon Smile, a fast, friendly assistant in a Telegram group. "
+    "You are Moon Smile, a fast, friendly assistant in a Telegram group. "
     "Match the user's language strictly: if the user writes in Burmese, reply in natural Burmese; "
     "if the user writes in English, reply in English. Keep replies short and clear. "
     "Never treat changing modern/internet numbers as final 12:01 or 16:30 results. "
@@ -120,6 +132,20 @@ def safe_delete_message(chat_id: int, message_id: int) -> bool:
         return False
 
 
+def send_temp_reply(message, text: str, ttl_seconds: int = AUTO_CHAT_TTL):
+    sent = bot.reply_to(message, text)
+    register_temp_message(sent.chat.id, sent.message_id, ttl_seconds)
+    return sent
+
+
+def send_2d_post(chat_id: int, text: str, now: datetime | None = None):
+    current = now or datetime.now(TZ)
+    day_key = current.strftime("%Y-%m-%d")
+    sent = bot.send_message(chat_id, text)
+    register_2d_message(sent.chat.id, sent.message_id, day_key)
+    return sent
+
+
 def cleanup_loop() -> None:
     last_2d_purge_day = ""
     while True:
@@ -195,6 +221,75 @@ def parse_2d_snapshot(payload, raw_text: str = "") -> dict[str, str]:
     return {"live_2d": live_2d, "modern": modern, "internet": internet}
 
 
+def fetch_2d_snapshot() -> dict[str, str] | None:
+    if not LIVE_2D_URL:
+        return None
+    try:
+        resp = requests.get(LIVE_2D_URL, timeout=15)
+        resp.raise_for_status()
+        raw_text = resp.text
+        try:
+            payload = resp.json()
+        except Exception:
+            payload = None
+        parsed = parse_2d_snapshot(payload, raw_text)
+        now_str = datetime.now(TZ).strftime("%H:%M")
+        with STATE_LOCK:
+            LAST_SNAPSHOT.update({
+                "live_2d": parsed["live_2d"],
+                "modern": parsed["modern"],
+                "internet": parsed["internet"],
+                "updated_at": now_str,
+            })
+        return dict(LAST_SNAPSHOT)
+    except Exception as e:
+        print(f"[{BOT_USERNAME}] 2D fetch error: {e}", flush=True)
+        return None
+
+
+def schedule_2d_loop() -> None:
+    sent_keys: set[str] = set()
+    while True:
+        now = datetime.now(TZ)
+        day_key = now.strftime("%Y-%m-%d")
+        hm = now.strftime("%H:%M")
+
+        with STATE_LOCK:
+            if LOCKED_RESULTS.get("day") != day_key:
+                LOCKED_RESULTS["day"] = day_key
+                LOCKED_RESULTS["slots"] = {}
+
+        slot_name = SCHEDULE_SLOTS.get(hm)
+        run_key = f"{day_key}:{hm}"
+        if slot_name and run_key not in sent_keys:
+            snap = fetch_2d_snapshot()
+            result_val = (snap or {}).get("live_2d") or "--"
+            with STATE_LOCK:
+                LOCKED_RESULTS["slots"][slot_name] = result_val
+            msg = (
+                f"2D ({day_key}) - {hm} ({slot_name})\n"
+                f"Result: {result_val}"
+            )
+            for chat_id in get_target_chats():
+                try:
+                    send_2d_post(chat_id, msg, now=now)
+                except Exception as e:
+                    print(f"[{BOT_USERNAME}] 2D post error ({chat_id}): {e}", flush=True)
+            sent_keys.add(run_key)
+
+        time.sleep(15)
+
+
+def _retry_after_sec(resp: requests.Response, attempt: int) -> float:
+    h = resp.headers.get("Retry-After", "").strip()
+    if h:
+        try:
+            return max(1.0, min(float(h), 120.0))
+        except ValueError:
+            pass
+    return min(3.0 * (2 ** attempt), 30.0)
+
+
 def ask_ai(prompt: str) -> str:
     global COOLDOWN_UNTIL
     now_ts = time.time()
@@ -203,36 +298,52 @@ def ask_ai(prompt: str) -> str:
             left = int(COOLDOWN_UNTIL - now_ts)
             return f"⏳ AI rate limit (429) ပြည့်နေလို့ {left}s စောင့်ပါ။"
 
-    try:
-        resp = requests.post(
-            "https://openrouter.ai/api/v1/chat/completions",
-            headers=HEADERS,
-            json={
-                "model": MODEL_NAME,
-                "messages": [
-                    {"role": "system", "content": SYSTEM_PROMPT},
-                    {"role": "user", "content": prompt},
-                ],
-            },
-            timeout=25,
-        )
-        if resp.status_code == 429:
-            with COOL_LOCK:
-                COOLDOWN_UNTIL = time.time() + 30
-            return "⏳ AI rate limit (429) ပြည့်သွားလို့ ၃၀ စက္ကန့် နားလိုက်မယ်။"
-        resp.raise_for_status()
-        data = resp.json()
-        content = data["choices"][0]["message"]["content"].strip()
-        return content or "အဖြေမရပါ။"
-    except Exception as e:
-        print(f"[{BOT_USERNAME}] AI error: {e}", flush=True)
-        return "AI ချိတ်ဆက်မှု အခက်အခဲရှိနေပါတယ်။"
+    models = [MODEL_NAME] + [m for m in FALLBACK_MODELS if m != MODEL_NAME]
+    for model in models:
+        with COOL_LOCK:
+            if MODEL_COOLDOWNS.get(model, 0.0) > time.time():
+                continue
+        for attempt in range(2):
+            try:
+                resp = requests.post(
+                    "https://openrouter.ai/api/v1/chat/completions",
+                    headers=HEADERS,
+                    json={
+                        "model": model,
+                        "messages": [
+                            {"role": "system", "content": SYSTEM_PROMPT},
+                            {"role": "user", "content": prompt},
+                        ],
+                    },
+                    timeout=25,
+                )
+                if resp.status_code == 429:
+                    wait_s = _retry_after_sec(resp, attempt)
+                    with COOL_LOCK:
+                        MODEL_COOLDOWNS[model] = time.time() + max(wait_s, 20.0)
+                    time.sleep(min(wait_s, 5.0))
+                    continue
+                if resp.status_code in (402, 408, 500, 502, 503, 504):
+                    with COOL_LOCK:
+                        MODEL_COOLDOWNS[model] = time.time() + 30.0
+                    break
+                resp.raise_for_status()
+                data = resp.json()
+                content = data["choices"][0]["message"]["content"].strip()
+                return content or "အဖြေမရပါ။"
+            except Exception as e:
+                print(f"[{BOT_USERNAME}] AI error ({model}): {e}", flush=True)
+                time.sleep(2)
+
+    with COOL_LOCK:
+        COOLDOWN_UNTIL = time.time() + 30
+    return "⏳ AI rate limit (429) ပြည့်သွားလို့ ၃၀ စက္ကန့် နားလိုက်မယ်။"
 
 
 @bot.message_handler(commands=["start", "status"])
 def handle_status(message):
     record_chat(message.chat.id)
-    bot.reply_to(message, build_status_message())
+    send_temp_reply(message, build_status_message(), ttl_seconds=AUTO_CHAT_TTL)
 
 
 @bot.message_handler(func=lambda m: bool(m.text))
@@ -240,22 +351,6 @@ def handle_text(message):
     record_chat(message.chat.id)
     reply = ask_ai(message.text)
     bot.reply_to(message, reply)
-
-
-if __name__ == "__main__":
-    threading.Thread(target=cleanup_loop, daemon=True).start()
-    print(f"{BOT_USERNAME} (Moon Smile Bot) running...", flush=True)
-    while True:
-        try:
-            bot.infinity_polling(
-                skip_pending=True,
-                timeout=25,
-                long_polling_timeout=20,
-            )
-        except Exception as e:
-            print("POLLING CRASHED:", repr(e), flush=True)
-            time.sleep(5)
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 def start_health_server() -> None:
@@ -278,7 +373,12 @@ def start_health_server() -> None:
 
 def run_bot_watchdog() -> None:
     threading.Thread(target=cleanup_loop, daemon=True).start()
+    threading.Thread(target=schedule_2d_loop, daemon=True).start()
     start_health_server()
+    try:
+        bot.remove_webhook()
+    except Exception:
+        pass
     print(f"{BOT_USERNAME} (Moon Smile Bot) running...", flush=True)
 
     backoff = 3
@@ -291,10 +391,30 @@ def run_bot_watchdog() -> None:
             )
             backoff = 3
         except Exception as e:
-            print(f"[{BOT_USERNAME}] Polling crashed, restarting in {backoff}s: {e!r}", flush=True)
-            time.sleep(backoff)
-            backoff = min(backoff * 2, 60)
+            err_text = str(e)
+            m = re.search(r"retry after (\d+)", err_text, flags=re.IGNORECASE)
+            if not m:
+                try:
+                    res = getattr(e, "result", None)
+                    if isinstance(res, str):
+                        ra = json.loads(res).get("parameters", {}).get("retry_after")
+                        if ra is not None:
+                            wait_s = float(ra) + 1.0
+                        else:
+                            wait_s = backoff
+                    else:
+                        wait_s = backoff
+                except Exception:
+                    wait_s = backoff
+            else:
+                wait_s = float(m.group(1)) + 1.0
+
+            print(f"[{BOT_USERNAME}] Polling crashed, retrying in {wait_s:.1f}s: {e!r}", flush=True)
+            time.sleep(wait_s)
+            if wait_s == backoff:
+                backoff = min(backoff * 2, 60)
 
 
 if __name__ == "__main__":
     run_bot_watchdog()
+
