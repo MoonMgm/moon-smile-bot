@@ -7,7 +7,7 @@ from zoneinfo import ZoneInfo
 import requests
 import telebot
 
-BOT_USERNAME = ""
+BOT_USERNAME = "@moon_smile_334_bot"
 
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "").strip()
 OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
